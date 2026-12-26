@@ -1,0 +1,819 @@
+<roblox version="4"><External>null</External><External>nil</External>
+<Item class="Folder" referent="RBX0"><Properties><string name="Name">Quick Favorites</string></Properties>
+<Item class="ModuleScript" referent="RBX1"><Properties><string name="Name">Kit</string><ProtectedString name="Source"><![CDATA[-- Shared module. Each plugin embeds its own copy.
+return function(plugin, title, widgetId)
+	local selection = game:GetService("Selection")
+	local history = game:GetService("ChangeHistoryService")
+	local tween = game:GetService("TweenService")
+	local studio = settings().Studio
+	local id = "Workbench_" .. title:gsub(" ", "")
+	local icons = {
+		["Smart Renamer"] = "rbxassetid://116129589540076",
+		["Asset Tracker"] = "rbxassetid://119152095855641",
+		["Map Doctor"] = "rbxassetid://85474362362110",
+		["Instance Counter"] = "rbxassetid://113793855830091",
+		["Quick Favorites"] = "rbxassetid://100512901244247",
+	}
+	local toggle = plugin:CreateToolbar(title):CreateButton(widgetId and "UIChecker" or id, "Open " .. title, widgetId and "rbxasset://textures/StudioSharedUI/Search.png" or icons[title] or "", title)
+	toggle.ClickableWhenViewportHidden = true
+	local dock = plugin:CreateDockWidgetPluginGuiAsync(widgetId or id .. "_1",
+		DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Right,false,false,380,560,280,240))
+	dock.Title, dock.Name = title, widgetId and "CheckerPanel" or id
+	local ui = {dock=dock, selection=selection}
+	local connections, paints, active = {}, {}, {}
+	local serial, order, recording = 0, 0, nil
+	local function listen(signal, fn)
+		local c = signal:Connect(fn)
+		table.insert(connections,c)
+		return c
+	end
+	ui.listen = listen
+	local function new(kind,parent,props)
+		local node = Instance.new(kind)
+		for key,value in props do node[key]=value end
+		node.Parent=parent
+		return node
+	end
+	local function round(node)
+		new("UICorner",node,{CornerRadius=UDim.new(0,5)})
+	end
+	local palette
+	local function theme()
+		local bg = studio.Theme:GetColor(Enum.StudioStyleGuideColor.MainBackground)
+		local ink = studio.Theme:GetColor(Enum.StudioStyleGuideColor.MainText)
+		local dark = bg.R < .5
+		palette = {bg=bg, ink=ink, muted=bg:Lerp(ink,.72), field=bg:Lerp(ink,.074),
+			line=bg:Lerp(ink,.16), accent=Color3.fromHex(dark and "2364CD" or "125CCE"),
+			link=Color3.fromHex(dark and "80BEFF" or "0956AA"),
+			warn=Color3.fromHex(dark and "F5BE67" or "864900"), good=Color3.fromHex(dark and "63DBAD" or "006749"),
+			bad=Color3.fromHex(dark and "FF998B" or "AD3020")}
+		for node,paint in paints do paint() end
+	end
+	theme()
+	local function paint(node,fn)
+		paints[node]=fn
+		node.Destroying:Connect(function() paints[node]=nil active[node]=nil end)
+		fn()
+	end
+	local root = new("ScrollingFrame",dock,{Name="Panel",Size=UDim2.fromScale(1,1),
+		BorderSizePixel=0,ScrollBarThickness=5,CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,
+		ScrollingDirection=Enum.ScrollingDirection.Y})
+	paint(root,function() root.BackgroundColor3=palette.bg root.ScrollBarImageColor3=palette.muted end)
+	local pad=UDim.new(0,12)
+	new("UIPadding",root,{PaddingLeft=pad,PaddingRight=pad,PaddingTop=pad,PaddingBottom=pad})
+	local function stack(parent,horizontal)
+		new("UIListLayout",parent,{Padding=UDim.new(0,8),SortOrder=Enum.SortOrder.LayoutOrder,
+			FillDirection=horizontal and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical})
+	end
+	stack(root,false)
+	local function size(fraction,height)
+		return UDim2.new(fraction,-8*(1-fraction),0,height)
+	end
+	local function element(kind,parent,width,height)
+		order+=1
+		return new(kind,parent or root,{Name=kind,BackgroundTransparency=1,BorderSizePixel=0,
+			LayoutOrder=order,Size=size(width or 1,height or 32)})
+	end
+	function ui.row(parent,height)
+		local row=element("Frame",parent,1,height)
+		stack(row,true)
+		return row
+	end
+	local tip=new("TextLabel",dock,{Name="FullText",Visible=false,TextWrapped=true,TextSize=14,
+		Font=Enum.Font.BuilderSans,Size=UDim2.new(1,-24,0,48),Position=UDim2.fromOffset(12,8),ZIndex=20,
+		TextTruncate=Enum.TextTruncate.AtEnd,BorderSizePixel=0})
+	round(tip)
+	paint(tip,function() tip.TextColor3=palette.bg tip.BackgroundColor3=palette.ink end)
+	local hovered
+	local function typography(node,value)
+		node.Name=#value>0 and #value<=60 and value or node.ClassName
+		if not node:IsA("TextBox") then
+			node.MouseEnter:Connect(function()
+				tip.Visible=false hovered=node
+				task.delay(.45,function()
+					if hovered==node and node.Parent and not node.TextFits then
+						tip.Text=node.Text tip.Visible=true
+						tip.Position=node.AbsolutePosition.Y<70 and UDim2.new(0,12,1,-56) or UDim2.fromOffset(12,8)
+					end
+				end)
+			end)
+			local function hide() if hovered==node then hovered=nil tip.Visible=false end end
+			node.MouseLeave:Connect(hide) node.Destroying:Connect(hide)
+		end
+		node.Text=value
+		node.Font=Enum.Font.BuilderSans
+		node.TextSize=14
+		node.TextTruncate=Enum.TextTruncate.AtEnd
+		node.TextXAlignment=Enum.TextXAlignment.Left
+	end
+	function ui.label(parent,value,width,tone,height)
+		local n=element("TextLabel",parent,width,height or 20)
+		typography(n,value)
+		paint(n,function() n.TextColor3=palette[n:GetAttribute("Tone") or tone or "ink"] end)
+		return n
+	end
+	function ui.tone(n,tone) n:SetAttribute("Tone",tone) paints[n]() end
+	function ui.input(parent,hint,value,width)
+		local n=element("TextBox",parent,width)
+		typography(n,value or "")
+		n.Name=hint n.PlaceholderText=hint n.ClearTextOnFocus=false n.BackgroundTransparency=0
+		new("UIPadding",n,{PaddingLeft=UDim.new(0,8),PaddingRight=UDim.new(0,8)})
+		round(n)
+		local stroke=new("UIStroke",n,{ApplyStrokeMode=Enum.ApplyStrokeMode.Border})
+		local function refresh()
+			n.BackgroundColor3=palette.field n.TextColor3=palette.ink n.PlaceholderColor3=palette.muted
+			stroke.Color=n:IsFocused() and palette.link or palette.line
+			stroke.Thickness=n:IsFocused() and 2 or 1
+		end
+		paint(n,refresh)
+		n.Focused:Connect(refresh) n.FocusLost:Connect(refresh)
+		return n
+	end
+	function ui.button(parent,value,fn,width,primary)
+		local n=element("TextButton",parent,width)
+		typography(n,value)
+		n.TextXAlignment=Enum.TextXAlignment.Center n.AutoButtonColor=false n.BackgroundTransparency=0
+		n.Font=Enum.Font.BuilderSansMedium
+		round(n)
+		local hover,down=false,false
+		local function refresh(animate)
+			local enabled=n.Interactable
+			local chosen=enabled and (primary or n:GetAttribute("Chosen"))
+			local flat=n:GetAttribute("Flat")
+			local bg=chosen and palette.accent or flat and palette.bg or palette.field
+			local fg=chosen and Color3.new(1,1,1) or palette[n:GetAttribute("Tone") or "ink"]
+			if enabled then bg=bg:Lerp(fg,down and .22 or hover and .1 or 0)
+			else fg=palette.muted bg=palette.bg end
+			n.TextColor3=fg
+			if active[n] then active[n]:Cancel() end
+			if animate then
+				active[n]=tween:Create(n,TweenInfo.new(.09),{BackgroundColor3=bg})
+				active[n]:Play()
+			else n.BackgroundColor3=bg end
+		end
+		paint(n,refresh)
+		n.MouseEnter:Connect(function() hover=true refresh(true) end)
+		n.MouseLeave:Connect(function() hover=false down=false refresh(true) end)
+		n.MouseButton1Down:Connect(function() down=true refresh(true) end)
+		n.MouseButton1Up:Connect(function() down=false refresh(true) end)
+		n:GetPropertyChangedSignal("Interactable"):Connect(function() refresh() end)
+		for _,key in {"Chosen","Tone","Flat"} do n:GetAttributeChangedSignal(key):Connect(function() refresh() end) end
+		n.Activated:Connect(function()
+			if not n.Interactable then return end
+			if ui.editing and n.Text~="Cancel" then return end
+			local ok,err=pcall(fn)
+			if not ok then ui.close() ui.status(tostring(err),"bad") end
+		end)
+		return n
+	end
+	function ui.flat(b,tone,left)
+		b:SetAttribute("Flat",true)
+		b:SetAttribute("Tone",tone or "ink")
+		if left then b.TextXAlignment=Enum.TextXAlignment.Left end
+		paints[b]()
+		return b
+	end
+	function ui.group(parent,text,fn)
+		local b=ui.flat(ui.button(parent,text,fn),"link",true)
+		b.Font=Enum.Font.BuilderSansBold b.TextSize=13
+		b.Size=UDim2.new(1,0,0,26)
+		return b
+	end
+	function ui.tabs(names,fn)
+		local row,buttons=ui.row(),{}
+		for i,name in names do
+			buttons[i]=ui.button(row,name,function()
+				for k,b in buttons do b:SetAttribute("Chosen",k==i) end
+				fn(name)
+			end,1/#names)
+		end
+		buttons[1]:SetAttribute("Chosen",true)
+	end
+	-- The dock already names the tool. Keep status in a slim footer.
+	local banner=new("Frame",dock,{Name="Header",Size=UDim2.new(1,0,0,32),Position=UDim2.new(0,0,1,-32),BorderSizePixel=0})
+	local rule=new("Frame",banner,{BorderSizePixel=0,Size=UDim2.new(1,0,0,1)})
+	paint(banner,function() banner.BackgroundColor3=palette.bg rule.BackgroundColor3=palette.line end)
+	local status=ui.label(banner,"Ready",1,"muted",32)
+	status.Position=UDim2.fromOffset(12,0) status.TextSize=13
+	local cancel=ui.flat(ui.button(banner,"Cancel",function() ui.cancel() end),"link")
+	cancel.Visible=false cancel.Size=UDim2.fromOffset(68,28) cancel.Position=UDim2.new(1,-76,0,2)
+	local function resizeHeader()
+		local h=dock.AbsoluteSize.Y<145 and 26 or 32
+		banner.Position=UDim2.new(0,0,1,-h) banner.Size=UDim2.new(1,0,0,h)
+		status.Size=UDim2.new(1,cancel.Visible and -92 or -24,0,h)
+		root.Size=UDim2.new(1,0,1,-h)
+	end
+	listen(dock:GetPropertyChangedSignal("AbsoluteSize"),resizeHeader)
+	listen(cancel:GetPropertyChangedSignal("Visible"),resizeHeader)
+	resizeHeader()
+	function ui.status(message,tone)
+		status.Text=message status:SetAttribute("Tone",tone or "muted") paints[status]()
+	end
+	function ui.cancel()
+		serial+=1
+		if cancel.Visible then ui.status("Cancelled • run again to refresh") end
+		cancel.Visible=false
+	end
+	function ui.run(label,work,delay)
+		ui.cancel()
+		local token=serial
+		cancel.Visible=true ui.status(label.."…")
+		task.delay(delay or 0,function()
+			if token~=serial then return end
+			local last=os.clock()
+			local function check(progress)
+				if token~=serial then error("Cancelled",0) end
+				if os.clock()-last>.005 then
+					ui.status(label.." • "..tostring(progress))
+					task.wait()
+					if token~=serial then error("Cancelled",0) end
+					last=os.clock()
+				end
+			end
+			local ok,err=pcall(work,check)
+			if token~=serial then return end
+			cancel.Visible=false
+			if not ok then ui.close() ui.status(tostring(err),"bad") end
+		end)
+	end
+	function ui.change(label,fn)
+		assert(not recording,"Edit already running")
+		recording=assert(history:TryBeginRecording(id,label),"Studio is busy • retry")
+		ui.editing=true
+		local ok,err=pcall(fn)
+		ui.editing=false
+		if recording then
+			history:FinishRecording(recording,ok and Enum.FinishRecordingOperation.Commit or Enum.FinishRecordingOperation.Cancel)
+			recording=nil
+		end
+		if not ok then error(err,0) end
+	end
+	function ui.select(items)
+		local function selectChecked(check)
+			for i,obj in items do
+				if check then check(i) end
+				assert(obj:IsDescendantOf(game),"Object missing • refresh")
+			end
+			selection:Set(items)
+			ui.status("Selected "..#items,"good")
+		end
+		if #items>512 then ui.run("Selecting",selectChecked) else selectChecked() end
+	end
+	-- Explicit stack keeps traversal incremental, including deep trees.
+	function ui.walk(roots,visit,check)
+		local pending=table.clone(roots)
+		local count=0
+		while #pending>0 do
+			local obj=table.remove(pending)
+			count+=1 check(count)
+			if visit(obj,count)~=false then
+				for _,child in obj:GetChildren() do
+					table.insert(pending,child) check(count)
+				end
+			end
+		end
+		return count
+	end
+	-- One overlay for confirmation, menus, detail views and copyable text.
+	local overlay=new("ScrollingFrame",dock,{Name="Details",Visible=false,Size=UDim2.fromScale(1,1),
+		BorderSizePixel=0,ScrollBarThickness=5,CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y})
+	new("UIPadding",overlay,{PaddingLeft=pad,PaddingRight=pad,PaddingTop=pad,PaddingBottom=pad})
+	stack(overlay,false)
+	paint(overlay,function() overlay.BackgroundColor3=palette.bg end)
+	function ui.close()
+		overlay.Visible=false root.Visible=true banner.Visible=true
+		for _,c in overlay:GetChildren() do if c:IsA("GuiObject") then c:Destroy() end end
+	end
+	function ui.wrap(parent,s,tone)
+		local n=ui.label(parent,s,1,tone or "muted",0)
+		n.TextWrapped=true n.TextTruncate=Enum.TextTruncate.None n.AutomaticSize=Enum.AutomaticSize.Y
+		return n
+	end
+	function ui.sheet(title)
+		ui.close()
+		root.Visible=false banner.Visible=false overlay.Visible=true overlay.CanvasPosition=Vector2.zero
+		local h=ui.row(overlay)
+		local t=ui.label(h,title,.72,"ink",32)
+		t.Font=Enum.Font.BuilderSansBold t.TextSize=17
+		ui.button(h,"Back",ui.close,.28)
+		return overlay
+	end
+	function ui.confirm(label,detail,fn)
+		if ui.editing then return end
+		local box=ui.sheet("Review changes")
+		ui.wrap(box,detail,"ink")
+		ui.button(box,label,function()
+			ui.close()
+			fn()
+		end,1,true)
+		ui.button(box,"Cancel",ui.close)
+	end
+	function ui.copy(title,s)
+		local box=ui.sheet(title)
+		ui.wrap(box,"Press Ctrl+C or ⌘C to copy the selected text.")
+		local field=ui.input(box,"Copy text",s)
+		field.MultiLine=true field.TextTruncate=Enum.TextTruncate.None
+		field.TextWrapped=true field.AutomaticSize=Enum.AutomaticSize.Y
+		field.TextYAlignment=Enum.TextYAlignment.Top
+		task.defer(function()
+			if field.Parent then field:CaptureFocus() field.CursorPosition=#s+1 field.SelectionStart=1 end
+		end)
+	end
+	function ui.section(title,bar,width)
+		local panel
+		local button=ui.group(bar,"›   "..title,function()
+			panel.Visible=not panel.Visible
+		end)
+		if bar then
+			button.Size=size(width or .29,32)
+			button.TextXAlignment=Enum.TextXAlignment.Center
+		end
+		panel=element("Frame",nil,1,0)
+		panel.AutomaticSize=Enum.AutomaticSize.Y panel.Visible=false stack(panel,false)
+		panel:GetPropertyChangedSignal("Visible"):Connect(function()
+			button.Text=(panel.Visible and "−   " or "›   ")..title
+		end)
+		return panel,button
+	end
+	function ui.cycle(parent,options,fn,width)
+		local index,b=1,nil
+		b=ui.button(parent,options[1].."  ›",function()
+			local box=ui.sheet("Choose an option")
+			for i,value in options do
+				local choice=ui.button(box,value,function()
+					ui.close() index=i b.Text=value.."  ›" fn(value)
+				end)
+				choice:SetAttribute("Chosen",i==index)
+			end
+		end,width)
+		return b
+	end
+	function ui.search(hint,label)
+		local row=ui.row()
+		local query=ui.input(row,hint,"",.71)
+		local panel=ui.section(label or "Options",row,.29)
+		return query,panel
+	end
+	function ui.pref(key,default)
+		local ok,v=pcall(plugin.GetSetting,plugin,id..key)
+		if ok and typeof(v)==typeof(default) then return v end
+		return default
+	end
+	function ui.save(key,v)
+		plugin:SetSetting(id..key,v)
+	end
+	function ui.csv(value)
+		local s=tostring(value)
+		if s:match("^%s*[=+@%-]") then s="'"..s end
+		return '"'..s:gsub('"','""')..'"'
+	end
+	function ui.export(rows,header,line)
+		ui.run("Preparing CSV",function(check)
+			assert(#rows>0,"No rows to export")
+			local pages,out,bytes={},{header},#header
+			for i,v in rows do
+				check(i)
+				local entry=line(v)
+				if bytes+#entry>60000 and #out>1 then
+					table.insert(pages,table.concat(out,"\n")) out={header} bytes=#header
+				end
+				table.insert(out,entry) bytes+=#entry+1
+			end
+			table.insert(pages,table.concat(out,"\n"))
+			local function page(i)
+				ui.copy("CSV  "..i.." / "..#pages,pages[i])
+				if #pages>1 then
+					local nav=ui.row(overlay) nav.LayoutOrder=-1
+					ui.button(nav,"Previous",function() page(i-1) end,.5).Interactable=i>1
+					ui.button(nav,"Next",function() page(i+1) end,.5).Interactable=i<#pages
+				end
+			end
+			ui.status(#rows.." rows ready","good") page(1)
+		end)
+	end
+	function ui.roots(scope,check)
+		if scope=="Selection" then
+			local items=selection:Get()
+			local seen,roots={},{}
+			for i,v in items do if check then check(i) end seen[v]=true end
+			for i,v in items do
+				if check then check(i) end
+				local p=v.Parent
+				while p and not seen[p] do p=p.Parent end
+				if not p then table.insert(roots,v) end
+			end
+			assert(#roots>0,"Select objects first")
+			return roots
+		end
+		if scope=="Workspace" then return {workspace} end
+		local roots={}
+		for _,name in {"Workspace","ReplicatedStorage","ReplicatedFirst","Lighting","SoundService","StarterGui",
+			"StarterPack","StarterPlayer","ServerStorage","ServerScriptService","MaterialService","Teams",
+			"TextChatService","Players","LocalizationService","TestService","StylingService","InsertService",
+			"SocialService","AvatarEditorService","JointsService","GeometryService","Chat"} do
+			local service=game:FindFirstChildOfClass(name)
+			if service then table.insert(roots,service) end
+		end
+		return roots
+	end
+	-- Stable, cancellable bottom-up merge sort.
+	function ui.sort(rows,before,check)
+		local width,temp=1,table.create(#rows)
+		while width<#rows do
+			for start=1,#rows,width*2 do
+				local mid=math.min(start+width,#rows+1)
+				local stop=math.min(start+width*2,#rows+1)
+				local a,b=start,mid
+				for i=start,stop-1 do
+					check(i)
+					if b>=stop or (a<mid and not before(rows[b],rows[a])) then
+						temp[i]=rows[a] a+=1
+					else temp[i]=rows[b] b+=1 end
+				end
+			end
+			rows,temp=temp,rows width*=2
+		end
+		return rows
+	end
+	function ui.bar(parent,amount)
+		local track=element("Frame",parent,1,4)
+		local fill=element("Frame",track,1,4)
+		track.BackgroundTransparency=0 fill.BackgroundTransparency=0
+		fill.Size=UDim2.fromScale(math.clamp(amount,0,1),1)
+		round(track) round(fill)
+		paint(track,function() track.BackgroundColor3=palette.field fill.BackgroundColor3=palette.link end)
+		return fill
+	end
+	-- Reuse a bounded set of row containers. Renderers may return an update callback.
+	function ui.list(render,empty)
+		local nav=ui.row()
+		local rows=element("Frame",nil,1,0)
+		rows.AutomaticSize=Enum.AutomaticSize.Y stack(rows,false)
+		local blank=ui.wrap(rows,empty)
+		local slots,data,page={}, {},1
+		local draw
+		local prev=ui.button(nav,"‹",function() draw(page-1) end,.18)
+		local info=ui.label(nav,"",.64,"muted",32)
+		info.TextXAlignment=Enum.TextXAlignment.Center
+		local nextButton=ui.button(nav,"›",function() draw(page+1) end,.18)
+		local limit=20
+		function draw(p)
+			local pages=math.max(1,math.ceil(#data/limit))
+			page=math.clamp(p,1,pages)
+			nav.Visible=pages>1 blank.Visible=#data==0
+			info.Text=string.format("%d rows   ·   %d / %d",#data,page,pages)
+			prev.Interactable=page>1 nextButton.Interactable=page<pages
+			for j=1,limit do
+				local i=(page-1)*limit+j
+				local slot=slots[j]
+				if data[i] and not slot then
+					local box=element("Frame",rows,1,0)
+					box.AutomaticSize=Enum.AutomaticSize.Y stack(box,false)
+					box.UIListLayout.Padding=UDim.new(0,2)
+					slot={box=box} slots[j]=slot
+				end
+				if slot then
+					slot.box.Visible=data[i]~=nil
+					if slot.update and data[i] then slot.update(data[i],i)
+					else
+						for _,v in slot.box:GetChildren() do if v:IsA("GuiObject") then v:Destroy() end end
+						if data[i] then slot.update=render(slot.box,data[i],i) end
+					end
+				end
+			end
+		end
+		draw(1)
+		return function(items,keep,message)
+			data=items blank.Text=message or empty draw(keep and page or 1)
+		end
+	end
+	listen(studio.ThemeChanged,theme)
+	listen(toggle.Click,function() dock.Enabled=not dock.Enabled end)
+	listen(dock:GetPropertyChangedSignal("Enabled"),function()
+		toggle:SetActive(dock.Enabled)
+		if not dock.Enabled then hovered=nil ui.close() tip.Visible=false ui.cancel() elseif ui.open then ui.open() end
+	end)
+	toggle:SetActive(dock.Enabled)
+	listen(plugin.Unloading,function()
+		ui.cancel()
+		if recording then history:FinishRecording(recording,Enum.FinishRecordingOperation.Cancel) recording=nil end
+		for _,c in connections do c:Disconnect() end
+		tip:Destroy() overlay:Destroy() banner:Destroy()
+		root:Destroy()
+	end)
+	return ui
+end
+]]></ProtectedString></Properties></Item>
+<Item class="Script" referent="RBX2"><Properties><string name="Name">Main</string><ProtectedString name="Source"><![CDATA[local ui = require(script.Parent.Kit)(plugin,"Quick Favorites")
+local storage=game:GetService("ServerStorage")
+local owner=game:GetService("StudioService"):GetUserId()
+local key="WorkbenchFavorites_"..owner
+local marker="WorkbenchFavoriteSchema"
+local function registry(parent,check)
+	local found
+	for i,child in parent:GetChildren() do
+		check(i)
+		if child:GetAttribute(marker)==key then
+			assert(not found and child:IsA("Folder"),"Ambiguous bookmark folders in ServerStorage")
+			found=child
+		end
+	end
+	return found
+end
+local function read(folder,check)
+	local result,dirty={},false
+	if not folder then return result,false end
+	local indices={}
+	for i,link in folder:GetChildren() do
+		check(i)
+		if link:IsA("ObjectValue") and link:GetAttribute(marker)==key then
+			indices[link]=i table.insert(result,link)
+		end
+	end
+	local function order(link)
+		local x=link:GetAttribute("Order")
+		return typeof(x)=="number" and x>0 and x%1==0 and x or math.huge
+	end
+	result=ui.sort(result,function(a,b)
+		local x,y=order(a),order(b)
+		if x==y then return indices[a]<indices[b] end
+		return x<y
+	end,check)
+	for i,link in result do check(i) if order(link)~=i then dirty=true end end
+	return result,dirty
+end
+local function target(link)
+	local obj=link.Value
+	if obj and obj:IsDescendantOf(game) then return obj end
+end
+local function valid(obj,folder,root)
+	if not obj or obj==root or not obj:IsDescendantOf(root) then return false end
+	if folder and (obj==folder or obj:IsDescendantOf(folder)) then return false end
+	local current=obj
+	while current and current.Parent~=root do
+		if not current.Archivable then return false end
+		current=current.Parent
+	end
+	return current and table.find({"Workspace","ServerStorage","ServerScriptService","ReplicatedStorage",
+		"ReplicatedFirst","StarterGui","StarterPlayer","StarterPack","Teams","Lighting","SoundService",
+		"MaterialService","TextChatService","LocalizationService","TestService"},current.ClassName)~=nil
+end
+local function linkObject(folder,obj,index)
+	local link=Instance.new("ObjectValue")
+	link.Name=obj.Name
+	link:SetAttribute(marker,key)
+	link:SetAttribute("Order",index)
+	link.Value=obj
+	link.Parent=folder
+	return link
+end
+local refresh,show,render,menu
+local folder,entries,dirty=nil,{},false
+local recent,collapsed,rows={},{},{}
+local neighbors={}
+local function group(link)
+	local groupName=link:GetAttribute("FavoriteGroup")
+	return type(groupName)=="string" and groupName~="" and groupName or "Favorites"
+end
+local function title(link)
+	local alias=link:GetAttribute("FavoriteAlias")
+	return type(alias)=="string" and alias~="" and alias or (target(link) or link).Name
+end
+local function current(link)
+	return folder and folder.Parent==storage and folder:GetAttribute(marker)==key and link.Parent==folder and link:GetAttribute(marker)==key
+end
+local function mutate(label,message,operation,repair)
+	ui.confirm(label,message,function()
+		ui.run(label,function(check)
+			local f=registry(storage,check)
+			local list,broken=read(f,check)
+			assert(f==folder and #list==#entries,"Bookmarks changed • refresh")
+			for i,v in list do check(i) assert(v==entries[i],"Order changed • refresh") end
+			assert(not broken or repair,"Repair bookmark order first")
+			ui.change(label,function() operation(f,list,check) end)
+			refresh(label.." ✓")
+		end)
+	end)
+end
+local function add()
+	local items=ui.selection:Get()
+	assert(#items>0,"Select one or more objects first")
+	mutate("Add bookmarks","Save links for "..#items.." selected object(s) in ServerStorage. Existing links are skipped.",function(f,list,check)
+		local seen={}
+		for i,link in list do check(i) if link.Value then seen[link.Value]=true end end
+		for i,obj in items do
+			check(i)
+			assert(valid(obj,f,game),"Unsupported object • "..obj.Name)
+			if seen[obj] then continue end
+			if not f then
+				f=Instance.new("Folder") f.Name=key f:SetAttribute(marker,key) f.Parent=storage
+			end
+			table.insert(list,linkObject(f,obj,#list+1)) seen[obj]=true
+		end
+	end)
+end
+local function reindex(list,check)
+	for i,link in list do
+		check(i)
+		if link:GetAttribute("Order")~=i then link:SetAttribute("Order",i) end
+	end
+end
+local function move(link,other)
+	if not other or other==link then return end
+	mutate("Move bookmark","Move "..title(link).." to the position of "..title(other).." in "..group(other).."?",function(f,list,check)
+		local a,b=assert(table.find(list,link)),assert(table.find(list,other))
+		local dest=group(other)
+		table.remove(list,a) table.insert(list,b,link)
+		link:SetAttribute("FavoriteGroup",dest)
+		reindex(list,check)
+	end)
+end
+function menu(link)
+	assert(current(link),"Bookmark changed • refresh")
+	local box=ui.sheet("Bookmark options")
+	local obj=target(link)
+	ui.wrap(box,obj and obj:GetFullName() or "Missing • "..link.Name,"ink")
+	local alias=ui.input(box,"Display name only",link:GetAttribute("FavoriteAlias") or "")
+	local category=ui.input(box,"Group name",group(link))
+	ui.button(box,"Save alias & group",function()
+		local a,g=alias.Text,category.Text
+		assert(#a<=80 and #g<=48,"Use a shorter alias or group")
+		mutate("Save bookmark","Update the display name and group of "..title(link)..". The target keeps its name.",function()
+			link:SetAttribute("FavoriteAlias",a)
+			link:SetAttribute("FavoriteGroup",g)
+		end)
+	end,1,true)
+	local line=ui.row(box)
+	for _,step in {-1,1} do
+		local other=neighbors[link] and neighbors[link][step]
+		ui.button(line,step<0 and "Move up" or "Move down",function() move(link,other) end,.5).Interactable=other~=nil
+	end
+	if not obj then
+		ui.button(box,"Relink to selection",function()
+			local selected=ui.selection:Get()
+			assert(#selected==1 and valid(selected[1],folder,game),"Select one saved object first")
+			local replacement=selected[1]
+			mutate("Relink bookmark",link.Name.." → "..replacement:GetFullName(),function(f,list,check)
+				assert(not target(link) and valid(replacement,f,game),"Selection or target changed")
+				for i,v in list do check(i) assert(v.Value~=replacement,"Already bookmarked") end
+				link.Value=replacement link.Name=replacement.Name
+			end)
+		end)
+	end
+	ui.button(box,"Remove bookmark",function()
+		mutate("Remove bookmark","Remove the link to "..title(link).."? The target stays in the place.",function(f,list,check)
+			table.remove(list,assert(table.find(list,link)))
+			link.Parent=nil reindex(list,check)
+		end)
+	end)
+end
+local top=ui.row()
+ui.button(top,"+ Bookmark selection",add,.68,true)
+ui.button(top,"Refresh",function() refresh() end,.32)
+local search,opts=ui.search("Search bookmarks","Options")
+local track=ui.pref("Recent",false)
+local recentButton
+local function recentText() return track and "Recent selections  ·  On" or "Recent selections  ·  Off" end
+recentButton=ui.button(opts,recentText(),function()
+	track=not track recentButton.Text=recentText()
+	ui.save("Recent",track) recent={} render()
+end)
+ui.wrap(opts,"Links are saved in ServerStorage with the place. Drag the grip to reorder or use the options menu.")
+local repair=ui.button(opts,"Repair order",function()
+	mutate("Repair order","Renumber the displayed bookmark links in ServerStorage without changing their targets.",function(_,list,check) reindex(list,check) end,true)
+end)
+repair.Visible=false
+local dragging=nil
+local function drop(other)
+	local from=dragging dragging=nil
+	if from then
+		ui.status("Ready")
+		if other and current(from) and current(other) then move(from,other) end
+	end
+end
+show=ui.list(function(parent,v)
+	if v.header then
+		ui.group(parent,(collapsed[v.header] and "+  " or "−  ")..v.header.."  ·  "..#v.links,function()
+			collapsed[v.header]=not collapsed[v.header] render(true)
+		end)
+		return
+	elseif v.recent then
+		ui.button(parent,v.recent:GetFullName(),function() ui.select({v.recent}) end)
+		return
+	end
+	local link=v.link
+	local obj=target(link)
+	local line=ui.row(parent)
+	local grip=ui.button(line,"≡",function() end,.15)
+	local pick=ui.button(line,title(link),function()
+		assert(current(link) and obj and target(link)==obj,"Bookmark changed • refresh")
+		ui.select({obj})
+	end,.68)
+	local options=ui.button(line,"•••",function() menu(link) end,.17)
+	ui.flat(grip,"muted") ui.flat(pick,"ink",true) ui.flat(options,"link")
+	local path=ui.label(parent,"",1,"muted",18)
+	path.TextSize=13
+	local function update()
+		if not line.Parent then return end
+		local alive=obj~=nil and target(link)==obj and current(link)
+		pick.Interactable=alive
+		pick.Text=alive and title(link) or "Missing · "..link.Name
+		path.Text=alive and obj:GetFullName() or "Unavailable • open options to relink"
+		ui.tone(path,alive and "muted" or "bad")
+	end
+	update()
+	local connections={}
+	for _,b in {grip,pick,options} do
+		b.MouseButton1Up:Connect(function() if dragging then drop(link) end end)
+	end
+	grip.MouseButton1Down:Connect(function()
+		dragging=link ui.status("Release over another bookmark to move")
+	end)
+	rows[line]=link
+	if obj then
+		table.insert(connections,obj.AncestryChanged:Connect(update))
+		table.insert(connections,obj:GetPropertyChangedSignal("Name"):Connect(update))
+	end
+	table.insert(connections,link.Changed:Connect(update))
+	line.Destroying:Connect(function()
+		rows[line]=nil
+		for _,c in connections do c:Disconnect() end
+	end)
+end,"Select objects, then bookmark them")
+ui.listen(ui.dock.Panel.InputEnded,function(input)
+	if not dragging or input.UserInputType~=Enum.UserInputType.MouseButton1 then return end
+	local p=ui.dock:GetRelativeMousePosition()
+	for r,link in rows do
+		local a,b=r.AbsolutePosition,r.AbsoluteSize
+		if p.X>=a.X and p.X<=a.X+b.X and p.Y>=a.Y and p.Y<=a.Y+b.Y then drop(link) return end
+	end
+	drop(nil)
+end)
+function render(keep,message)
+	if not ui.dock.Enabled then return end
+	ui.run("Filtering",function(check)
+		local groups,byName,out={},{},{}
+		local q=search.Text:lower()
+		local missing=0
+		for i,link in entries do
+			check(i)
+			local obj=target(link)
+			if not obj then missing+=1 end
+			local k=group(link)
+			local text=title(link).." "..k.." "..(obj and obj.ClassName.." "..obj:GetFullName() or link.Name)
+			if not text:lower():find(q,1,true) then continue end
+			if not byName[k] then byName[k]={header=k,links={}} table.insert(groups,byName[k]) end
+			table.insert(byName[k].links,link)
+		end
+		for i,g in groups do
+			check(i) table.insert(out,g)
+			if not collapsed[g.header] then for j,link in g.links do check(j) table.insert(out,{link=link}) end end
+		end
+		if track and #recent>0 and q=="" then
+			table.insert(out,{header="Recently selected",links=recent})
+			if not collapsed["Recently selected"] then
+				for _,obj in recent do if obj:IsDescendantOf(game) then table.insert(out,{recent=obj}) end end
+			end
+		end
+		dragging=nil show(out,keep,#entries==0 and "Bookmark your first selection" or "No matching bookmarks")
+		repair.Visible=dirty
+		ui.status(dirty and "Repair order in Options" or message or #entries..(#entries==1 and " bookmark · " or " bookmarks · ")..missing.." missing",dirty and "bad" or "good")
+	end,.1)
+end
+function refresh(message)
+	if not ui.dock.Enabled then return end
+	ui.run("Loading bookmarks",function(check)
+		local f=registry(storage,check)
+		local list,broken=read(f,check)
+		local previous,adjacent={},{}
+		for i,link in list do
+			check(i)
+			local name=group(link)
+			local last=previous[name]
+			adjacent[link]={[-1]=last}
+			if last then adjacent[last][1]=link end
+			previous[name]=link
+		end
+		neighbors=adjacent folder=f entries=list dirty=broken render(true,message)
+	end)
+end
+ui.listen(search:GetPropertyChangedSignal("Text"),function() render() end)
+ui.listen(ui.selection.SelectionChanged,function()
+	if not track or ui.editing or not ui.dock.Enabled then return end
+	local items=ui.selection:Get()
+	for i=math.min(8,#items),1,-1 do
+		local obj=items[i]
+		local at=table.find(recent,obj)
+		if at then table.remove(recent,at) end
+		table.insert(recent,1,obj)
+		if #recent>8 then table.remove(recent) end
+	end
+	if not ui.dock.Details.Visible then render(true) end
+end)
+local history=game:GetService("ChangeHistoryService")
+ui.listen(history.OnUndo,function() refresh() end)
+ui.listen(history.OnRedo,function() refresh() end)
+ui.open=refresh
+refresh()
+]]></ProtectedString></Properties></Item>
+</Item></roblox>

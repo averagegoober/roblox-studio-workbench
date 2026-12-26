@@ -1,0 +1,726 @@
+<roblox version="4"><External>null</External><External>nil</External>
+<Item class="Folder" referent="RBX0"><Properties><string name="Name">Smart Renamer</string></Properties>
+<Item class="ModuleScript" referent="RBX1"><Properties><string name="Name">Kit</string><ProtectedString name="Source"><![CDATA[-- Shared module. Each plugin embeds its own copy.
+return function(plugin, title, widgetId)
+	local selection = game:GetService("Selection")
+	local history = game:GetService("ChangeHistoryService")
+	local tween = game:GetService("TweenService")
+	local studio = settings().Studio
+	local id = "Workbench_" .. title:gsub(" ", "")
+	local icons = {
+		["Smart Renamer"] = "rbxassetid://116129589540076",
+		["Asset Tracker"] = "rbxassetid://119152095855641",
+		["Map Doctor"] = "rbxassetid://85474362362110",
+		["Instance Counter"] = "rbxassetid://113793855830091",
+		["Quick Favorites"] = "rbxassetid://100512901244247",
+	}
+	local toggle = plugin:CreateToolbar(title):CreateButton(widgetId and "UIChecker" or id, "Open " .. title, widgetId and "rbxasset://textures/StudioSharedUI/Search.png" or icons[title] or "", title)
+	toggle.ClickableWhenViewportHidden = true
+	local dock = plugin:CreateDockWidgetPluginGuiAsync(widgetId or id .. "_1",
+		DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Right,false,false,380,560,280,240))
+	dock.Title, dock.Name = title, widgetId and "CheckerPanel" or id
+	local ui = {dock=dock, selection=selection}
+	local connections, paints, active = {}, {}, {}
+	local serial, order, recording = 0, 0, nil
+	local function listen(signal, fn)
+		local c = signal:Connect(fn)
+		table.insert(connections,c)
+		return c
+	end
+	ui.listen = listen
+	local function new(kind,parent,props)
+		local node = Instance.new(kind)
+		for key,value in props do node[key]=value end
+		node.Parent=parent
+		return node
+	end
+	local function round(node)
+		new("UICorner",node,{CornerRadius=UDim.new(0,5)})
+	end
+	local palette
+	local function theme()
+		local bg = studio.Theme:GetColor(Enum.StudioStyleGuideColor.MainBackground)
+		local ink = studio.Theme:GetColor(Enum.StudioStyleGuideColor.MainText)
+		local dark = bg.R < .5
+		palette = {bg=bg, ink=ink, muted=bg:Lerp(ink,.72), field=bg:Lerp(ink,.074),
+			line=bg:Lerp(ink,.16), accent=Color3.fromHex(dark and "2364CD" or "125CCE"),
+			link=Color3.fromHex(dark and "80BEFF" or "0956AA"),
+			warn=Color3.fromHex(dark and "F5BE67" or "864900"), good=Color3.fromHex(dark and "63DBAD" or "006749"),
+			bad=Color3.fromHex(dark and "FF998B" or "AD3020")}
+		for node,paint in paints do paint() end
+	end
+	theme()
+	local function paint(node,fn)
+		paints[node]=fn
+		node.Destroying:Connect(function() paints[node]=nil active[node]=nil end)
+		fn()
+	end
+	local root = new("ScrollingFrame",dock,{Name="Panel",Size=UDim2.fromScale(1,1),
+		BorderSizePixel=0,ScrollBarThickness=5,CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,
+		ScrollingDirection=Enum.ScrollingDirection.Y})
+	paint(root,function() root.BackgroundColor3=palette.bg root.ScrollBarImageColor3=palette.muted end)
+	local pad=UDim.new(0,12)
+	new("UIPadding",root,{PaddingLeft=pad,PaddingRight=pad,PaddingTop=pad,PaddingBottom=pad})
+	local function stack(parent,horizontal)
+		new("UIListLayout",parent,{Padding=UDim.new(0,8),SortOrder=Enum.SortOrder.LayoutOrder,
+			FillDirection=horizontal and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical})
+	end
+	stack(root,false)
+	local function size(fraction,height)
+		return UDim2.new(fraction,-8*(1-fraction),0,height)
+	end
+	local function element(kind,parent,width,height)
+		order+=1
+		return new(kind,parent or root,{Name=kind,BackgroundTransparency=1,BorderSizePixel=0,
+			LayoutOrder=order,Size=size(width or 1,height or 32)})
+	end
+	function ui.row(parent,height)
+		local row=element("Frame",parent,1,height)
+		stack(row,true)
+		return row
+	end
+	local tip=new("TextLabel",dock,{Name="FullText",Visible=false,TextWrapped=true,TextSize=14,
+		Font=Enum.Font.BuilderSans,Size=UDim2.new(1,-24,0,48),Position=UDim2.fromOffset(12,8),ZIndex=20,
+		TextTruncate=Enum.TextTruncate.AtEnd,BorderSizePixel=0})
+	round(tip)
+	paint(tip,function() tip.TextColor3=palette.bg tip.BackgroundColor3=palette.ink end)
+	local hovered
+	local function typography(node,value)
+		node.Name=#value>0 and #value<=60 and value or node.ClassName
+		if not node:IsA("TextBox") then
+			node.MouseEnter:Connect(function()
+				tip.Visible=false hovered=node
+				task.delay(.45,function()
+					if hovered==node and node.Parent and not node.TextFits then
+						tip.Text=node.Text tip.Visible=true
+						tip.Position=node.AbsolutePosition.Y<70 and UDim2.new(0,12,1,-56) or UDim2.fromOffset(12,8)
+					end
+				end)
+			end)
+			local function hide() if hovered==node then hovered=nil tip.Visible=false end end
+			node.MouseLeave:Connect(hide) node.Destroying:Connect(hide)
+		end
+		node.Text=value
+		node.Font=Enum.Font.BuilderSans
+		node.TextSize=14
+		node.TextTruncate=Enum.TextTruncate.AtEnd
+		node.TextXAlignment=Enum.TextXAlignment.Left
+	end
+	function ui.label(parent,value,width,tone,height)
+		local n=element("TextLabel",parent,width,height or 20)
+		typography(n,value)
+		paint(n,function() n.TextColor3=palette[n:GetAttribute("Tone") or tone or "ink"] end)
+		return n
+	end
+	function ui.tone(n,tone) n:SetAttribute("Tone",tone) paints[n]() end
+	function ui.input(parent,hint,value,width)
+		local n=element("TextBox",parent,width)
+		typography(n,value or "")
+		n.Name=hint n.PlaceholderText=hint n.ClearTextOnFocus=false n.BackgroundTransparency=0
+		new("UIPadding",n,{PaddingLeft=UDim.new(0,8),PaddingRight=UDim.new(0,8)})
+		round(n)
+		local stroke=new("UIStroke",n,{ApplyStrokeMode=Enum.ApplyStrokeMode.Border})
+		local function refresh()
+			n.BackgroundColor3=palette.field n.TextColor3=palette.ink n.PlaceholderColor3=palette.muted
+			stroke.Color=n:IsFocused() and palette.link or palette.line
+			stroke.Thickness=n:IsFocused() and 2 or 1
+		end
+		paint(n,refresh)
+		n.Focused:Connect(refresh) n.FocusLost:Connect(refresh)
+		return n
+	end
+	function ui.button(parent,value,fn,width,primary)
+		local n=element("TextButton",parent,width)
+		typography(n,value)
+		n.TextXAlignment=Enum.TextXAlignment.Center n.AutoButtonColor=false n.BackgroundTransparency=0
+		n.Font=Enum.Font.BuilderSansMedium
+		round(n)
+		local hover,down=false,false
+		local function refresh(animate)
+			local enabled=n.Interactable
+			local chosen=enabled and (primary or n:GetAttribute("Chosen"))
+			local flat=n:GetAttribute("Flat")
+			local bg=chosen and palette.accent or flat and palette.bg or palette.field
+			local fg=chosen and Color3.new(1,1,1) or palette[n:GetAttribute("Tone") or "ink"]
+			if enabled then bg=bg:Lerp(fg,down and .22 or hover and .1 or 0)
+			else fg=palette.muted bg=palette.bg end
+			n.TextColor3=fg
+			if active[n] then active[n]:Cancel() end
+			if animate then
+				active[n]=tween:Create(n,TweenInfo.new(.09),{BackgroundColor3=bg})
+				active[n]:Play()
+			else n.BackgroundColor3=bg end
+		end
+		paint(n,refresh)
+		n.MouseEnter:Connect(function() hover=true refresh(true) end)
+		n.MouseLeave:Connect(function() hover=false down=false refresh(true) end)
+		n.MouseButton1Down:Connect(function() down=true refresh(true) end)
+		n.MouseButton1Up:Connect(function() down=false refresh(true) end)
+		n:GetPropertyChangedSignal("Interactable"):Connect(function() refresh() end)
+		for _,key in {"Chosen","Tone","Flat"} do n:GetAttributeChangedSignal(key):Connect(function() refresh() end) end
+		n.Activated:Connect(function()
+			if not n.Interactable then return end
+			if ui.editing and n.Text~="Cancel" then return end
+			local ok,err=pcall(fn)
+			if not ok then ui.close() ui.status(tostring(err),"bad") end
+		end)
+		return n
+	end
+	function ui.flat(b,tone,left)
+		b:SetAttribute("Flat",true)
+		b:SetAttribute("Tone",tone or "ink")
+		if left then b.TextXAlignment=Enum.TextXAlignment.Left end
+		paints[b]()
+		return b
+	end
+	function ui.group(parent,text,fn)
+		local b=ui.flat(ui.button(parent,text,fn),"link",true)
+		b.Font=Enum.Font.BuilderSansBold b.TextSize=13
+		b.Size=UDim2.new(1,0,0,26)
+		return b
+	end
+	function ui.tabs(names,fn)
+		local row,buttons=ui.row(),{}
+		for i,name in names do
+			buttons[i]=ui.button(row,name,function()
+				for k,b in buttons do b:SetAttribute("Chosen",k==i) end
+				fn(name)
+			end,1/#names)
+		end
+		buttons[1]:SetAttribute("Chosen",true)
+	end
+	-- The dock already names the tool. Keep status in a slim footer.
+	local banner=new("Frame",dock,{Name="Header",Size=UDim2.new(1,0,0,32),Position=UDim2.new(0,0,1,-32),BorderSizePixel=0})
+	local rule=new("Frame",banner,{BorderSizePixel=0,Size=UDim2.new(1,0,0,1)})
+	paint(banner,function() banner.BackgroundColor3=palette.bg rule.BackgroundColor3=palette.line end)
+	local status=ui.label(banner,"Ready",1,"muted",32)
+	status.Position=UDim2.fromOffset(12,0) status.TextSize=13
+	local cancel=ui.flat(ui.button(banner,"Cancel",function() ui.cancel() end),"link")
+	cancel.Visible=false cancel.Size=UDim2.fromOffset(68,28) cancel.Position=UDim2.new(1,-76,0,2)
+	local function resizeHeader()
+		local h=dock.AbsoluteSize.Y<145 and 26 or 32
+		banner.Position=UDim2.new(0,0,1,-h) banner.Size=UDim2.new(1,0,0,h)
+		status.Size=UDim2.new(1,cancel.Visible and -92 or -24,0,h)
+		root.Size=UDim2.new(1,0,1,-h)
+	end
+	listen(dock:GetPropertyChangedSignal("AbsoluteSize"),resizeHeader)
+	listen(cancel:GetPropertyChangedSignal("Visible"),resizeHeader)
+	resizeHeader()
+	function ui.status(message,tone)
+		status.Text=message status:SetAttribute("Tone",tone or "muted") paints[status]()
+	end
+	function ui.cancel()
+		serial+=1
+		if cancel.Visible then ui.status("Cancelled • run again to refresh") end
+		cancel.Visible=false
+	end
+	function ui.run(label,work,delay)
+		ui.cancel()
+		local token=serial
+		cancel.Visible=true ui.status(label.."…")
+		task.delay(delay or 0,function()
+			if token~=serial then return end
+			local last=os.clock()
+			local function check(progress)
+				if token~=serial then error("Cancelled",0) end
+				if os.clock()-last>.005 then
+					ui.status(label.." • "..tostring(progress))
+					task.wait()
+					if token~=serial then error("Cancelled",0) end
+					last=os.clock()
+				end
+			end
+			local ok,err=pcall(work,check)
+			if token~=serial then return end
+			cancel.Visible=false
+			if not ok then ui.close() ui.status(tostring(err),"bad") end
+		end)
+	end
+	function ui.change(label,fn)
+		assert(not recording,"Edit already running")
+		recording=assert(history:TryBeginRecording(id,label),"Studio is busy • retry")
+		ui.editing=true
+		local ok,err=pcall(fn)
+		ui.editing=false
+		if recording then
+			history:FinishRecording(recording,ok and Enum.FinishRecordingOperation.Commit or Enum.FinishRecordingOperation.Cancel)
+			recording=nil
+		end
+		if not ok then error(err,0) end
+	end
+	function ui.select(items)
+		local function selectChecked(check)
+			for i,obj in items do
+				if check then check(i) end
+				assert(obj:IsDescendantOf(game),"Object missing • refresh")
+			end
+			selection:Set(items)
+			ui.status("Selected "..#items,"good")
+		end
+		if #items>512 then ui.run("Selecting",selectChecked) else selectChecked() end
+	end
+	-- Explicit stack keeps traversal incremental, including deep trees.
+	function ui.walk(roots,visit,check)
+		local pending=table.clone(roots)
+		local count=0
+		while #pending>0 do
+			local obj=table.remove(pending)
+			count+=1 check(count)
+			if visit(obj,count)~=false then
+				for _,child in obj:GetChildren() do
+					table.insert(pending,child) check(count)
+				end
+			end
+		end
+		return count
+	end
+	-- One overlay for confirmation, menus, detail views and copyable text.
+	local overlay=new("ScrollingFrame",dock,{Name="Details",Visible=false,Size=UDim2.fromScale(1,1),
+		BorderSizePixel=0,ScrollBarThickness=5,CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y})
+	new("UIPadding",overlay,{PaddingLeft=pad,PaddingRight=pad,PaddingTop=pad,PaddingBottom=pad})
+	stack(overlay,false)
+	paint(overlay,function() overlay.BackgroundColor3=palette.bg end)
+	function ui.close()
+		overlay.Visible=false root.Visible=true banner.Visible=true
+		for _,c in overlay:GetChildren() do if c:IsA("GuiObject") then c:Destroy() end end
+	end
+	function ui.wrap(parent,s,tone)
+		local n=ui.label(parent,s,1,tone or "muted",0)
+		n.TextWrapped=true n.TextTruncate=Enum.TextTruncate.None n.AutomaticSize=Enum.AutomaticSize.Y
+		return n
+	end
+	function ui.sheet(title)
+		ui.close()
+		root.Visible=false banner.Visible=false overlay.Visible=true overlay.CanvasPosition=Vector2.zero
+		local h=ui.row(overlay)
+		local t=ui.label(h,title,.72,"ink",32)
+		t.Font=Enum.Font.BuilderSansBold t.TextSize=17
+		ui.button(h,"Back",ui.close,.28)
+		return overlay
+	end
+	function ui.confirm(label,detail,fn)
+		if ui.editing then return end
+		local box=ui.sheet("Review changes")
+		ui.wrap(box,detail,"ink")
+		ui.button(box,label,function()
+			ui.close()
+			fn()
+		end,1,true)
+		ui.button(box,"Cancel",ui.close)
+	end
+	function ui.copy(title,s)
+		local box=ui.sheet(title)
+		ui.wrap(box,"Press Ctrl+C or ⌘C to copy the selected text.")
+		local field=ui.input(box,"Copy text",s)
+		field.MultiLine=true field.TextTruncate=Enum.TextTruncate.None
+		field.TextWrapped=true field.AutomaticSize=Enum.AutomaticSize.Y
+		field.TextYAlignment=Enum.TextYAlignment.Top
+		task.defer(function()
+			if field.Parent then field:CaptureFocus() field.CursorPosition=#s+1 field.SelectionStart=1 end
+		end)
+	end
+	function ui.section(title,bar,width)
+		local panel
+		local button=ui.group(bar,"›   "..title,function()
+			panel.Visible=not panel.Visible
+		end)
+		if bar then
+			button.Size=size(width or .29,32)
+			button.TextXAlignment=Enum.TextXAlignment.Center
+		end
+		panel=element("Frame",nil,1,0)
+		panel.AutomaticSize=Enum.AutomaticSize.Y panel.Visible=false stack(panel,false)
+		panel:GetPropertyChangedSignal("Visible"):Connect(function()
+			button.Text=(panel.Visible and "−   " or "›   ")..title
+		end)
+		return panel,button
+	end
+	function ui.cycle(parent,options,fn,width)
+		local index,b=1,nil
+		b=ui.button(parent,options[1].."  ›",function()
+			local box=ui.sheet("Choose an option")
+			for i,value in options do
+				local choice=ui.button(box,value,function()
+					ui.close() index=i b.Text=value.."  ›" fn(value)
+				end)
+				choice:SetAttribute("Chosen",i==index)
+			end
+		end,width)
+		return b
+	end
+	function ui.search(hint,label)
+		local row=ui.row()
+		local query=ui.input(row,hint,"",.71)
+		local panel=ui.section(label or "Options",row,.29)
+		return query,panel
+	end
+	function ui.pref(key,default)
+		local ok,v=pcall(plugin.GetSetting,plugin,id..key)
+		if ok and typeof(v)==typeof(default) then return v end
+		return default
+	end
+	function ui.save(key,v)
+		plugin:SetSetting(id..key,v)
+	end
+	function ui.csv(value)
+		local s=tostring(value)
+		if s:match("^%s*[=+@%-]") then s="'"..s end
+		return '"'..s:gsub('"','""')..'"'
+	end
+	function ui.export(rows,header,line)
+		ui.run("Preparing CSV",function(check)
+			assert(#rows>0,"No rows to export")
+			local pages,out,bytes={},{header},#header
+			for i,v in rows do
+				check(i)
+				local entry=line(v)
+				if bytes+#entry>60000 and #out>1 then
+					table.insert(pages,table.concat(out,"\n")) out={header} bytes=#header
+				end
+				table.insert(out,entry) bytes+=#entry+1
+			end
+			table.insert(pages,table.concat(out,"\n"))
+			local function page(i)
+				ui.copy("CSV  "..i.." / "..#pages,pages[i])
+				if #pages>1 then
+					local nav=ui.row(overlay) nav.LayoutOrder=-1
+					ui.button(nav,"Previous",function() page(i-1) end,.5).Interactable=i>1
+					ui.button(nav,"Next",function() page(i+1) end,.5).Interactable=i<#pages
+				end
+			end
+			ui.status(#rows.." rows ready","good") page(1)
+		end)
+	end
+	function ui.roots(scope,check)
+		if scope=="Selection" then
+			local items=selection:Get()
+			local seen,roots={},{}
+			for i,v in items do if check then check(i) end seen[v]=true end
+			for i,v in items do
+				if check then check(i) end
+				local p=v.Parent
+				while p and not seen[p] do p=p.Parent end
+				if not p then table.insert(roots,v) end
+			end
+			assert(#roots>0,"Select objects first")
+			return roots
+		end
+		if scope=="Workspace" then return {workspace} end
+		local roots={}
+		for _,name in {"Workspace","ReplicatedStorage","ReplicatedFirst","Lighting","SoundService","StarterGui",
+			"StarterPack","StarterPlayer","ServerStorage","ServerScriptService","MaterialService","Teams",
+			"TextChatService","Players","LocalizationService","TestService","StylingService","InsertService",
+			"SocialService","AvatarEditorService","JointsService","GeometryService","Chat"} do
+			local service=game:FindFirstChildOfClass(name)
+			if service then table.insert(roots,service) end
+		end
+		return roots
+	end
+	-- Stable, cancellable bottom-up merge sort.
+	function ui.sort(rows,before,check)
+		local width,temp=1,table.create(#rows)
+		while width<#rows do
+			for start=1,#rows,width*2 do
+				local mid=math.min(start+width,#rows+1)
+				local stop=math.min(start+width*2,#rows+1)
+				local a,b=start,mid
+				for i=start,stop-1 do
+					check(i)
+					if b>=stop or (a<mid and not before(rows[b],rows[a])) then
+						temp[i]=rows[a] a+=1
+					else temp[i]=rows[b] b+=1 end
+				end
+			end
+			rows,temp=temp,rows width*=2
+		end
+		return rows
+	end
+	function ui.bar(parent,amount)
+		local track=element("Frame",parent,1,4)
+		local fill=element("Frame",track,1,4)
+		track.BackgroundTransparency=0 fill.BackgroundTransparency=0
+		fill.Size=UDim2.fromScale(math.clamp(amount,0,1),1)
+		round(track) round(fill)
+		paint(track,function() track.BackgroundColor3=palette.field fill.BackgroundColor3=palette.link end)
+		return fill
+	end
+	-- Reuse a bounded set of row containers. Renderers may return an update callback.
+	function ui.list(render,empty)
+		local nav=ui.row()
+		local rows=element("Frame",nil,1,0)
+		rows.AutomaticSize=Enum.AutomaticSize.Y stack(rows,false)
+		local blank=ui.wrap(rows,empty)
+		local slots,data,page={}, {},1
+		local draw
+		local prev=ui.button(nav,"‹",function() draw(page-1) end,.18)
+		local info=ui.label(nav,"",.64,"muted",32)
+		info.TextXAlignment=Enum.TextXAlignment.Center
+		local nextButton=ui.button(nav,"›",function() draw(page+1) end,.18)
+		local limit=20
+		function draw(p)
+			local pages=math.max(1,math.ceil(#data/limit))
+			page=math.clamp(p,1,pages)
+			nav.Visible=pages>1 blank.Visible=#data==0
+			info.Text=string.format("%d rows   ·   %d / %d",#data,page,pages)
+			prev.Interactable=page>1 nextButton.Interactable=page<pages
+			for j=1,limit do
+				local i=(page-1)*limit+j
+				local slot=slots[j]
+				if data[i] and not slot then
+					local box=element("Frame",rows,1,0)
+					box.AutomaticSize=Enum.AutomaticSize.Y stack(box,false)
+					box.UIListLayout.Padding=UDim.new(0,2)
+					slot={box=box} slots[j]=slot
+				end
+				if slot then
+					slot.box.Visible=data[i]~=nil
+					if slot.update and data[i] then slot.update(data[i],i)
+					else
+						for _,v in slot.box:GetChildren() do if v:IsA("GuiObject") then v:Destroy() end end
+						if data[i] then slot.update=render(slot.box,data[i],i) end
+					end
+				end
+			end
+		end
+		draw(1)
+		return function(items,keep,message)
+			data=items blank.Text=message or empty draw(keep and page or 1)
+		end
+	end
+	listen(studio.ThemeChanged,theme)
+	listen(toggle.Click,function() dock.Enabled=not dock.Enabled end)
+	listen(dock:GetPropertyChangedSignal("Enabled"),function()
+		toggle:SetActive(dock.Enabled)
+		if not dock.Enabled then hovered=nil ui.close() tip.Visible=false ui.cancel() elseif ui.open then ui.open() end
+	end)
+	toggle:SetActive(dock.Enabled)
+	listen(plugin.Unloading,function()
+		ui.cancel()
+		if recording then history:FinishRecording(recording,Enum.FinishRecordingOperation.Cancel) recording=nil end
+		for _,c in connections do c:Disconnect() end
+		tip:Destroy() overlay:Destroy() banner:Destroy()
+		root:Destroy()
+	end)
+	return ui
+end
+]]></ProtectedString></Properties></Item>
+<Item class="Script" referent="RBX2"><Properties><string name="Name">Main</string><ProtectedString name="Source"><![CDATA[local ui=require(script.Parent.Kit)(plugin,"Smart Renamer")
+local preview,show,apply,snapshot
+local fields={}
+local function field(parent,hint,value,width)
+	local f=ui.input(parent,hint,value,width)
+	table.insert(fields,f)
+	return f
+end
+local action=ui.row()
+local textOptions=ui.section("Find, replace, prefix & suffix")
+local row=ui.row(textOptions)
+local find=field(row,"Find","",.5)
+local replace=field(row,"Replace with","",.5)
+row=ui.row(textOptions)
+local prefix=field(row,"Prefix","",.5)
+local suffix=field(row,"Suffix","",.5)
+local naming=ui.row()
+naming.LayoutOrder=-1
+local pattern=field(naming,"Pattern","{name}",.68)
+local advanced=ui.section("Numbering & formatting")
+local order,style="Selection","Original"
+local function choice(label,items,callback)
+	local pick
+	pick=ui.button(advanced,label.."  ·  "..items[1],function()
+		local sheet=ui.sheet(label)
+		for _,v in items do
+			ui.button(sheet,v,function() ui.close() callback(v) pick.Text=label.."  ·  "..v preview() end)
+		end
+	end)
+	return pick
+end
+local orders={"Selection","Name","X","Y","Z"}
+local styles={"Original","UPPERCASE","lowercase","PascalCase","camelCase","snake_case"}
+local orderButton=choice("Order",orders,function(v) order=v end)
+local styleButton=choice("Case",styles,function(v) style=v end)
+local labels=ui.row(advanced,20)
+row=ui.row(advanced)
+local numbers={}
+for i,key in {"Start","Step","Padding"} do
+	ui.label(labels,key,1/3,"muted")
+	numbers[i]=field(row,key,i==3 and "2" or "1",1/3)
+end
+ui.wrap(advanced,"Insert {n} to number names. Position order uses part or model pivots. Other objects follow.")
+ui.button(naming,"+ Token",function()
+	local box=ui.sheet("Append to pattern")
+	for _,k in {"name","n","original","class","parent"} do
+		ui.button(box,"{"..k.."}",function() pattern.Text=pattern.Text.."{"..k.."}" ui.close() end)
+	end
+end,.32)
+local defaults={"","","","","{name}","1","1","2","Selection","Original"}
+local function loadValues(t)
+	for i,f in fields do f.Text=t[i] or defaults[i] end
+	order=t[9] or "Selection" style=t[10] or "Original"
+	orderButton.Text="Order  ·  "..order styleButton.Text="Case  ·  "..style
+	preview()
+end
+local presets=ui.pref("Presets",{})
+ui.button(action,"Presets",function()
+	local box=ui.sheet("Naming presets")
+	local name=ui.input(box,"New preset name")
+	ui.button(box,"Save current settings",function()
+		assert(name.Text:match("%S") and #name.Text<=48,"Use a short preset name")
+		local t={}
+		for i,f in fields do t[i]=f.Text end
+		t[9]=order t[10]=style t[11]=name.Text
+		for _,old in presets do assert(old[11]~=t[11],"That preset exists") end
+		table.insert(presets,t) ui.save("Presets",presets) ui.close() ui.status("Preset saved","good")
+	end,1,true)
+	for i,t in presets do
+		local r=ui.row(box)
+		ui.button(r,t[11],function() ui.close() loadValues(t) end,.72)
+		ui.button(r,"Remove",function()
+			ui.confirm("Remove preset",t[11],function() table.remove(presets,i) ui.save("Presets",presets) end)
+		end,.28)
+	end
+end,.29)
+local function transform(s,mode)
+	if mode=="Original" then return s end
+	if mode=="UPPERCASE" then return s:upper() end
+	if mode=="lowercase" then return s:lower() end
+	local words={}
+	for w in s:gsub("(%l)(%u)","%1 %2"):gmatch("[%w\128-\255]+") do
+		w=w:lower()
+		if mode=="PascalCase" or (mode=="camelCase" and #words>0) then w=w:gsub("^%l",string.upper) end
+		table.insert(words,w)
+	end
+	return table.concat(words,mode=="snake_case" and "_" or "")
+end
+local function build(items,check)
+	local vals={}
+	for i,f in numbers do
+		local v=tonumber(f.Text)
+		assert(v and v%1==0 and math.abs(v)<=1e9,"Enter whole numbers up to 1 billion")
+		vals[i]=v
+	end
+	assert(vals[3]>=0 and vals[3]<=20,"Padding must be 0–20")
+	local literal=find.Text:gsub("(%W)","%%%1")
+	local template=prefix.Text..pattern.Text..suffix.Text
+	local data,selected,parents={},{},{}
+	for i,obj in items do
+		check(i)
+		local parent=assert(obj.Parent,"Object removed • refresh")
+		local key=i
+		if order=="Name" then key=obj.Name:lower()
+		elseif order~="Selection" then
+			key=obj:IsA("PVInstance") and obj:GetPivot().Position[order] or math.huge
+		end
+		data[i]={obj=obj,before=obj.Name,index=i,key=key,parent=parent,parentName=parent.Name}
+		selected[obj]=true parents[parent]=parents[parent] or {}
+	end
+	if order~="Selection" then
+		data=ui.sort(data,function(a,b) if a.key==b.key then return a.index<b.index end return a.key<b.key end,check)
+	end
+	for parent,names in parents do
+		for _,obj in parent:GetChildren() do
+			check("checking siblings")
+			if not selected[obj] then names[obj.Name]=1 end
+		end
+	end
+	local changes,invalid,conflicts=0,0,0
+	for i,v in data do
+		check(i)
+		local n=vals[1]+(i-1)*vals[2]
+		local digits=string.format("%.0f",math.abs(n))
+		local num=(n<0 and "-" or "")..string.rep("0",math.max(0,vals[3]-#digits))..digits
+		local name=v.before
+		if literal~="" then name=name:gsub(literal,function() return replace.Text end) end
+		local tokens={original=v.before,name=name,n=num,parent=v.parentName,class=v.obj.ClassName}
+		local unknown=false
+		v.after=transform(template:gsub("{(%a+)}",function(k) if not tokens[k] then unknown=true end return tokens[k] end),style)
+		if unknown or not v.after:match("%S") or #v.after>100 or v.after:find("%z") then
+			v.error=unknown and "Unknown token" or "Use 1–100 bytes"
+			invalid+=1
+		elseif v.after~=v.before then changes+=1 end
+		local names=parents[v.parent]
+		names[v.after]=(names[v.after] or 0)+1
+	end
+	for i,v in data do
+		check(i)
+		if v.before~=v.after and parents[v.parent][v.after]>1 then v.conflict=true conflicts+=1 end
+	end
+	return {rows=data,changes=changes,invalid=invalid,conflicts=conflicts}
+end
+local function commit(plan)
+	assert(plan==snapshot,"Preview changed • review again")
+	snapshot=nil apply.Interactable=false
+	ui.run("Validating",function(check)
+		local fresh=build(ui.selection:Get(),check)
+		assert(#fresh.rows==#plan.rows,"Selection changed • refresh")
+		for i,v in fresh.rows do
+			check(i)
+			local old=plan.rows[i]
+			assert(old.obj==v.obj and old.parent==v.parent and old.before==v.before and old.after==v.after
+				and old.conflict==v.conflict,"Preview changed • refresh")
+		end
+		ui.change("Rename selection",function()
+			for i,v in plan.rows do
+				check(i)
+				assert(v.obj.Parent==v.parent and v.obj.Name==v.before,"Object changed • refresh")
+				if v.before~=v.after then v.obj.Name=v.after assert(v.obj.Name==v.after,"Name rejected") end
+			end
+		end)
+		preview("Renamed "..plan.changes.." objects")
+	end)
+end
+ui.button(advanced,"Reset all fields",function() loadValues(defaults) end)
+ui.button(action,"Refresh",function() preview() end,.28)
+apply=ui.button(action,"Apply",function()
+	local p=snapshot
+	if p then ui.confirm("Rename "..p.changes,p.changes.." names will change. "..p.conflicts.." new names overlap siblings. One undo step.",function() commit(p) end) end
+end,.43,true)
+action.LayoutOrder=advanced.LayoutOrder+1
+local head=ui.row(nil,20)
+ui.label(head,"Before",.5,"muted") ui.label(head,"After",.5,"link")
+show=ui.list(function(parent,first)
+	local line=ui.row(parent,24)
+	local a=ui.label(line,"",.5,"ink",24)
+	local b=ui.label(line,"",.5,"link",24)
+	local function update(v)
+		a.Text=v.before b.Text=v.error or (v.conflict and "⚠ " or "")..v.after
+		ui.tone(b,(v.error or v.conflict) and "bad" or v.before==v.after and "muted" or "link")
+	end
+	update(first) return update
+end,"Select objects to preview")
+function preview(message)
+	snapshot=nil apply.Interactable=false apply.Text="Apply"
+	if not ui.dock.Enabled then return end
+	ui.run("Preview",function(check)
+		local p=build(ui.selection:Get(),check)
+		snapshot=p show(p.rows)
+		apply.Text=p.changes>0 and "Apply "..p.changes or "Apply" apply.Interactable=p.changes>0 and p.invalid==0
+		ui.status(message or (#p.rows==0 and "Ready") or string.format("%d changes  ·  %d conflicts  ·  %d invalid",p.changes,p.conflicts,p.invalid),
+			(p.invalid+p.conflicts)>0 and "bad" or message and "good" or "muted")
+	end,.15)
+end
+for _,f in fields do ui.listen(f:GetPropertyChangedSignal("Text"),function() preview() end) end
+ui.listen(ui.selection.SelectionChanged,function() preview() end)
+for _,signal in {game:GetService("ChangeHistoryService").OnUndo,game:GetService("ChangeHistoryService").OnRedo} do
+	ui.listen(signal,function() preview() end)
+end
+-- Monitor a bounded slice of the selection at a time. Commit checks every entry again.
+local elapsed,cursor=0,1
+ui.listen(game:GetService("RunService").Heartbeat,function(dt)
+	if not ui.dock.Enabled or not snapshot or ui.editing then return end
+	elapsed+=dt
+	if elapsed<.25 then return end
+	elapsed=0
+	local rows=snapshot.rows
+	for _=1,math.min(96,#rows) do
+		if cursor>#rows then cursor=1 end
+		local v=rows[cursor] cursor+=1
+		if v.obj.Name~=v.before or v.obj.Parent~=v.parent or v.parent.Name~=v.parentName then
+			preview() break
+		end
+	end
+end)
+ui.open=preview
+preview()
+]]></ProtectedString></Properties></Item>
+</Item></roblox>
